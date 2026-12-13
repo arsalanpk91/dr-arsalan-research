@@ -34,7 +34,7 @@
       else event('certificate_view_click',{file_name:file});
       return;
     }
-    if(paper||paperPage||a.closest('.archive-links')){
+    if(paper||(paperPage&&(u.origin!==location.origin||/\.pdf$/i.test(u.pathname)))||a.closest('.archive-links')){
       const title=label(paper&&paper.querySelector('h3'))||label(document.querySelector('main h1'))||label(a);
       const pdf=/\.pdf$/i.test(u.pathname)||a.classList.contains('fulltext-link')||/pdf|full text/i.test(label(a));
       event(pdf?'paper_pdf_click':'paper_link_click',{paper_title:title,link_url:link});
