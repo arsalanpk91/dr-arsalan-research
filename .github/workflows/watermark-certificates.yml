@@ -1,0 +1,95 @@
+name: Watermark public certificates
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/watermark-certificates.yml'
+permissions:
+  contents: write
+  pages: write
+jobs:
+  watermark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install image processing libraries
+        run: python -m pip install Pillow PyMuPDF
+      - name: Create permanent watermarked public copies
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          import fitz
+          from PIL import Image,ImageDraw,ImageFont,ImageOps
+          root=Path('.')
+          gallery=root/'certificates.html'
+          s=gallery.read_text()
+          def watermark(im):
+              im=ImageOps.exif_transpose(im).convert('RGB')
+              im.thumbnail((1800,1800),Image.Resampling.LANCZOS)
+              w,h=im.size
+              font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',max(17,int(w*.038)))
+              mark=Image.new('RGBA',(int(w*1.6),int(h*1.6)))
+              d=ImageDraw.Draw(mark)
+              for yy in range(0,mark.height,max(100,int(h*.34))):
+                  for j,line in enumerate(['FOR VERIFICATION ONLY','DR. MUHAMMAD ARSALAN KHAN']):
+                      d.text((mark.width/2,yy+j*font.size*1.15),line,font=font,anchor='mt',fill=(40,55,75,86),stroke_width=1,stroke_fill=(255,255,255,112))
+              mark=mark.rotate(25,resample=Image.Resampling.BICUBIC,expand=False)
+              x=(mark.width-w)//2
+              y=(mark.height-h)//2
+              return Image.alpha_composite(im.convert('RGBA'),mark.crop((x,y,x+w,y+h))).convert('RGB')
+          cards=re.findall(r'<article class="credential"[^>]*>[\s\S]*?</article>',s)
+          assert len(cards)==14,len(cards)
+          processed=[]
+          for card in cards:
+              m=re.search(r'href="(credential-[^"/]+\.(?:pdf|jpg|jpeg|png))"',card,re.I)
+              assert m
+              path=root/m.group(1)
+              assert path.is_file() and '-view-' not in path.name,path
+              if path.suffix.lower()=='.pdf':
+                  with fitz.open(path) as doc:
+                      imgs=[Image.frombytes('RGB',(p.width,p.height),p.samples) for page in doc for p in [page.get_pixmap(matrix=fitz.Matrix(2.2,2.2),alpha=False,colorspace=fitz.csRGB)]]
+              else:
+                  with Image.open(path) as im:
+                      imgs=[im.copy()]
+              names=[]
+              for i,im in enumerate(imgs,1):
+                  name=f'{path.stem}-view-{i}.jpg'
+                  dst=root/name
+                  watermark(im).save(dst,quality=87,optimize=True,progressive=True)
+                  with Image.open(dst) as check:
+                      check.verify()
+                  names.append(name)
+              new=re.sub(r'(<img\b[^>]*?\bsrc=")[^"]+("[^>]*>)',lambda m:m.group(1)+names[0]+m.group(2),card,count=1)
+              new=re.sub(r'<a\b[^>]*class="download"[^>]*>[\s\S]*?</a>','',new)
+              new=new.replace('data-cert-view=""','data-cert-view="" data-cert-pages="'+','.join(names)+'"').replace('href="'+path.name+'"','href="'+names[0]+'"')
+              assert new!=card and 'data:image' not in new and 'class="download"' not in new
+              s=s.replace(card,new,1)
+              processed.append((path,names))
+          s=s.replace('Explore original certificates directly on this website. Select a category, search by title or institution, or open a certificate to view its full document.','Browse watermarked certificates for academic verification only. Select a category or open a certificate to view all pages.')
+          s=re.sub(r'<div class="cert-dialog-foot">[\s\S]*?</div>','<div class="cert-dialog-foot"><span>For verification only · Public watermarked copy</span></div>',s,count=1)
+          start=s.index("const item=document.createElement(/\\.pdf$/i.test(url)?'iframe':'img');")
+          end=s.index('dialog.showModal();',start)
+          s=s[:start]+"(a.dataset.certPages||url).split(',').forEach((src,i)=>{const item=document.createElement('img');item.src=src;item.alt=title+' — page '+(i+1);item.draggable=false;viewer.append(item);});"+s[end:]
+          s=s.replace('</head>','<style>#cert-viewer{display:flex;flex-direction:column;align-items:center;gap:12px}#cert-viewer img{max-width:100%;height:auto;object-fit:contain}#certificates .credential img{user-select:none;-webkit-user-drag:none}.cert-dialog-foot span{font-size:12px;color:#526477}</style></head>',1)
+          assert len(re.findall(r'<article class="credential"',s))==14
+          assert 'id="cert-download-file"' not in s and 'class="download"' not in s and 'data:image/jpeg;base64' not in s[s.index('<body'):]
+          assert sum(len(x[1]) for x in processed)==15
+          assert 'academic-analytics.js' in s
+          gallery.write_text(s)
+          for path,names in processed:
+              path.unlink()
+          print('Verified 14 certificates; 15 watermarked pages. Original public assets removed from current tree.')
+          PY
+      - name: Commit and publish watermarked gallery
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- certificates.html 'credential-*'
+          git commit -m "Publish watermarked view-only certificate gallery"
+          git push origin HEAD:main
+      - name: Request GitHub Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
